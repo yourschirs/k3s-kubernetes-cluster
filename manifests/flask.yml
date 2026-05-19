@@ -1,0 +1,105 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: flask-dashboard
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: flask-dashboard
+  template:
+    metadata:
+      labels:
+        app: flask-dashboard
+    spec:
+      containers:
+      - name: flask-dashboard
+        image: python:3.11-slim
+        command: ["sh", "-c"]
+        args:
+        - |
+          mkdir -p /app &&
+          pip install flask psutil psycopg2-binary &&
+          cat > /app/app.py << 'EOF'
+          from flask import Flask, render_template_string
+          import psutil, psycopg2, os
+          from datetime import datetime
+
+          app = Flask(__name__)
+
+          HTML = """
+          <!DOCTYPE html>
+          <html>
+          <head>
+              <title>System Health Dashboard</title>
+              <style>
+                  body { font-family: Arial, sans-serif; background: #1e1e2e; color: #cdd6f4; padding: 40px; max-width: 700px; margin: 0 auto; }
+                  h1 { color: #89b4fa; margin-bottom: 32px; }
+                  .metric { background: #313244; padding: 20px; margin: 12px 0; border-radius: 8px; }
+                  .metric strong { display: block; margin-bottom: 8px; }
+                  .bar { background: #45475a; border-radius: 4px; height: 20px; }
+                  .fill { background: #89b4fa; height: 20px; border-radius: 4px; }
+              </style>
+          </head>
+          <body>
+              <h1>🖥 System Health Dashboard</h1>
+              <p style="color:#6c7086;margin-bottom:24px;">Running on Kubernetes (K3s)</p>
+              <div class="metric">
+                  <strong>CPU Usage: {{ cpu }}%</strong>
+                  <div class="bar"><div class="fill" style="width: {{ cpu }}%"></div></div>
+              </div>
+              <div class="metric">
+                  <strong>RAM Usage: {{ ram }}%</strong>
+                  <div class="bar"><div class="fill" style="width: {{ ram }}%"></div></div>
+              </div>
+              <div class="metric">
+                  <strong>Disk Usage: {{ disk }}%</strong>
+                  <div class="bar"><div class="fill" style="width: {{ disk }}%"></div></div>
+              </div>
+          </body>
+          </html>
+          """
+
+          @app.route('/')
+          def dashboard():
+              metrics = {
+                  'cpu': psutil.cpu_percent(interval=1),
+                  'ram': psutil.virtual_memory().percent,
+                  'disk': psutil.disk_usage('/').percent
+              }
+              try:
+                  conn = psycopg2.connect(
+                      host=os.environ.get('DB_HOST', 'postgres'),
+                      database='metricsdb', user='christie', password='securepassword'
+                  )
+                  cur = conn.cursor()
+                  cur.execute('CREATE TABLE IF NOT EXISTS metrics (id SERIAL PRIMARY KEY, timestamp TIMESTAMP, cpu FLOAT, ram FLOAT, disk FLOAT)')
+                  cur.execute('INSERT INTO metrics (timestamp, cpu, ram, disk) VALUES (%s, %s, %s, %s)',
+                      (datetime.now(), metrics['cpu'], metrics['ram'], metrics['disk']))
+                  conn.commit()
+                  cur.close()
+                  conn.close()
+              except Exception as e:
+                  print(f"DB error: {e}")
+              return render_template_string(HTML, **metrics)
+
+          if __name__ == '__main__':
+              app.run(host='0.0.0.0', port=5000)
+          EOF
+          mkdir -p /app && python /app/app.py
+        env:
+        - name: DB_HOST
+          value: postgres
+        ports:
+        - containerPort: 5000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flask-dashboard
+spec:
+  selector:
+    app: flask-dashboard
+  ports:
+  - port: 5000
+    targetPort: 5000
